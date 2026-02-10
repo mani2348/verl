@@ -1,0 +1,187 @@
+# Optimized GRPO Configuration for Fast Startup with LoRA
+# This config assumes you've run scripts/preload_artifacts.py first
+
+defaults:
+  - actor@actor_rollout_ref.actor: dp_actor
+  - data@data: legacy_data
+  - ref@actor_rollout_ref.ref: dp_ref
+  - rollout@actor_rollout_ref.rollout: rollout
+  - model@actor_rollout_ref.model: hf_model
+  - critic@critic: dp_critic
+  - reward_model@reward_model: reward_model
+  - algorithm@algorithm.rollout_correction: rollout_correction
+  - _self_
+
+# Actor, rollout, and reference model config
+actor_rollout_ref:
+
+  # Enable hybrid engine for efficient rollout
+  hybrid_engine: true
+
+  # NCCL timeout
+  nccl_timeout: 600
+
+  # Actor model configuration
+  actor:
+
+    # CRITICAL: Use local cached model path (not remote HDFS/cloud)
+    # After running preload_artifacts.py, point to local cache
+    model_path: ~/.cache/verl/models/your-20b-model
+
+    # Enable shared memory for faster multi-process access
+    use_shm: true
+
+    # LoRA configuration for efficient fine-tuning
+    lora_rank: 64
+    lora_alpha: 128
+    lora_dropout: 0.05
+
+    # Target modules for LoRA (adjust based on your model architecture)
+    # For LLaMA/Qwen: q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj
+    target_modules: ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+
+    # Exclude embedding/lm_head to save memory
+    exclude_modules: ["lm_head", "embed_tokens"]
+
+    # If you have a pretrained LoRA adapter, specify local path
+    lora_adapter_path: null  # or: ~/.cache/verl/adapters/my_adapter
+
+    # FSDP strategy: use fsdp2 for faster initialization
+    strategy: fsdp2
+
+    # Optimizer settings
+    optim: adamw
+    lr: 5e-6
+    total_training_steps: null  # Will be calculated from epochs
+
+  # Reference model config (for KL penalty)
+  ref:
+    # Share the same model path
+    model_path: ~/.cache/verl/models/your-20b-model
+    use_shm: true
+    strategy: fsdp2
+
+  # Rollout configuration
+  rollout:
+
+    # Number of samples per prompt for GRPO
+    # GRPO requires n > 1 (typically 4-8)
+    n: 5
+
+    # Enable layered summon for memory efficiency with LoRA
+    # This syncs LoRA weights layer-by-layer instead of all at once
+    layered_summon: true
+
+    # Rollout batch size per GPU
+    rollout_batch_size_per_device: 512
+
+    # Temperature for sampling
+    temperature: 0.7
+
+    # Use vLLM for efficient rollout
+    backend: vllm
+
+    # vLLM specific settings
+    tensor_model_parallel_size: 1
+    gpu_memory_utilization: 0.7
+
+    # Enable CUDA IPC for zero-copy weight transfer
+    update_weights_use_ipc: true
+
+    # Bucket size for streaming weight updates (in MB)
+    update_weights_bucket_megabytes: 64
+
+  # Model configuration
+  model:
+    # Model architecture class
+    model_type: transformers.AutoModelForCausalLM
+
+# Data configuration
+data:
+
+  # CRITICAL: Use local cached dataset path
+  # After running preload_artifacts.py, point to local cache
+  train_files: ~/.cache/verl/datasets/your_dataset.parquet
+
+  # Validation files (optional)
+  val_files: null
+
+  # Tokenizer path (should match model path)
+  tokenizer: ~/.cache/verl/models/your-20b-model
+
+  # Maximum prompt length (must match preloading script)
+  max_prompt_length: 1024
+
+  # Batch size per device
+  train_batch_size: 256
+
+  # Number of workers for DataLoader (reduce to minimize spawn overhead)
+  num_workers: 2
+
+  # Pin memory for faster GPU transfer
+  pin_memory: true
+
+# Algorithm configuration for GRPO
+algorithm:
+
+  # CRITICAL: Set advantage estimator to GRPO
+  adv_estimator: grpo
+
+  # Normalize advantages by standard deviation in GRPO
+  norm_adv_by_std_in_grpo: true
+
+  # Discount factor (typically 1.0 for GRPO)
+  gamma: 1.0
+
+  # Lambda for GAE (not used in GRPO but keep default)
+  lam: 1.0
+
+  # KL penalty settings
+  use_kl_in_reward: false
+
+  kl_ctrl:
+    type: fixed
+    kl_coef: 0.001
+
+# Trainer configuration
+trainer:
+
+  # Total epochs
+  total_epochs: 3
+
+  # Project and experiment names
+  project_name: grpo_fast_startup
+  experiment_name: 20b_lora
+
+  # Logging
+  logger: ["console", "wandb"]
+
+  # Number of nodes and GPUs
+  nnodes: 1
+  n_gpus_per_node: 8
+
+  # Checkpoint settings
+  save_freq: 1  # Save every epoch
+  default_local_dir: checkpoints/${trainer.project_name}/${trainer.experiment_name}
+
+  # Resume settings
+  resume_mode: auto
+
+  # Validation settings
+  val_before_train: false  # Skip to start faster
+  test_freq: -1
+
+  # Device
+  device: cuda
+
+# Ray configuration
+ray_kwargs:
+
+  ray_init:
+    # Pre-specify CPU count to avoid detection overhead
+    num_cpus: null
+
+# Custom reward function
+custom_reward_function:
+  path: null  # Specify your custom reward function
+  name: compute_score
